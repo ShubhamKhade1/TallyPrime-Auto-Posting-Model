@@ -1,0 +1,6 @@
+ref_no,date,voucher_type,party_ledger,base_ledger,taxable_amount,gst_type,gst_rate,bill_ref_type,bill_name,narration
+S001,2026-04-01,Sales,Apex Traders,Sales,10000,INTRA,18,New Ref,INV-2026-001,Intra-state sale of services
+S002,2026-04-01,Sales,Global Corp,Sales,25000,INTER,12,New Ref,INV-2026-002,Inter-state sale
+P001,2026-04-02,Purchase,Office Supplies Vendor,Purchase,5000,INTRA,18,New Ref,BILL-881,Intra-state stationery purchase
+P002,2026-04-02,Purchase,Cloud Infra Pvt Ltd,Purchase,12000,INTER,5,New Ref,BILL-882,Inter-state hosting invoice
+S003,2026-04-02,Sales,Local Clinic,Sales,8000,EXEMPT,0,New Ref,INV-2026-003,Exempt service invoice

@@ -1,0 +1,11 @@
+keyword,voucher_type,debit_ledger,debit_group,credit_ledger,credit_group,confidence,priority
+office rent,Payment,Office Rent,Indirect Expenses,HDFC Bank,Bank Accounts,HIGH,10
+electricity,Payment,Electricity Charges,Indirect Expenses,HDFC Bank,Bank Accounts,HIGH,10
+broadband,Payment,Internet & Broadband,Indirect Expenses,HDFC Bank,Bank Accounts,HIGH,20
+internet,Payment,Internet & Broadband,Indirect Expenses,HDFC Bank,Bank Accounts,HIGH,20
+salary,Payment,Salaries & Wages,Indirect Expenses,HDFC Bank,Bank Accounts,HIGH,10
+bank charges,Payment,Bank Charges,Indirect Expenses,HDFC Bank,Bank Accounts,HIGH,10
+cash withdrawn,Contra,Cash,Cash-in-Hand,HDFC Bank,Bank Accounts,HIGH,10
+atm withdrawal,Contra,Cash,Cash-in-Hand,HDFC Bank,Bank Accounts,HIGH,10
+stationery,Payment,Printing & Stationery,Indirect Expenses,Cash,Cash-in-Hand,LOW,50
+misc,Payment,Miscellaneous Expenses,Indirect Expenses,Cash,Cash-in-Hand,LOW,90

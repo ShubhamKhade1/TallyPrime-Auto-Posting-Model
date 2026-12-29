@@ -1,0 +1,6 @@
+ref_no,date,voucher_type,debit_ledger,debit_group,credit_ledger,credit_group,amount,narration
+T001,2026-04-01,Payment,Office Rent,Indirect Expenses,Cash,Cash-in-Hand,15000,Rent for April
+T002,2026-04-01,Payment,Electricity Charges,Indirect Expenses,HDFC Bank,Bank Accounts,3200,March electricity bill
+T003,2026-04-02,Receipt,HDFC Bank,Bank Accounts,Apex Traders,Sundry Debtors,45000,Receipt against invoice INV-101
+T004,2026-04-02,Contra,Cash,Cash-in-Hand,HDFC Bank,Bank Accounts,10000,Cash withdrawn from bank
+T005,2026-04-02,Journal,Printing & Stationery,Indirect Expenses,Office Supplies Vendor,Sundry Creditors,1850,Stationery purchased on credit
