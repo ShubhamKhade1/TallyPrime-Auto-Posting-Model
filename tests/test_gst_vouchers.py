@@ -3,13 +3,17 @@
 from decimal import Decimal
 import xml.etree.ElementTree as ET
 
+import pandas as pd
 import pytest
 
 from src.gst_vouchers import (
+    GSTDefaults,
     GSTInvoice,
     build_gst_voucher_xml,
     calculate_gst,
+    check_gst_masters,
     load_gst_invoices,
+    validate_gst_dataframe,
 )
 
 
@@ -113,3 +117,92 @@ class TestGSTVoucherXML:
         for inv in invoices:
             xml = build_gst_voucher_xml(inv)
             ET.fromstring(xml)
+
+
+class TestGSTValidationAndMasters:
+    def test_validate_gst_dataframe_applies_sidebar_defaults_and_overrides(self):
+        df = pd.DataFrame(
+            [
+                {
+                    "ref_no": "S001",
+                    "date": "2026-04-01",
+                    "voucher_type": "Sales",
+                    "party_ledger": "Apex Traders",
+                    "base_ledger": "Sales",
+                    "taxable_amount": 1000,
+                    "gst_type": "INTRA",
+                    "gst_rate": 18,
+                    "narration": "Uses sidebar defaults",
+                },
+                {
+                    "ref_no": "S002",
+                    "date": "2026-04-15",
+                    "voucher_type": "Sales",
+                    "party_ledger": "Beta Corp",
+                    "base_ledger": "Sales",
+                    "taxable_amount": 2000,
+                    "gst_type": "INTER",
+                    "gst_rate": 12,
+                    "igst_ledger": "Custom IGST 12%",
+                    "narration": "Per-row override + non-EDU date warning",
+                },
+            ]
+        )
+        defaults = GSTDefaults(output_cgst="CGST", output_sgst="SGST", output_igst="IGST")
+        report = validate_gst_dataframe(df, defaults=defaults, educational_mode_warning=True)
+        assert report.ok is True
+        assert report.valid_rows[0].invoice.effective_cgst_ledger == "CGST"
+        assert report.valid_rows[0].invoice.effective_sgst_ledger == "SGST"
+        assert report.valid_rows[1].invoice.effective_igst_ledger == "Custom IGST 12%"
+        assert any("Educational mode" in w for w in report.valid_rows[1].warnings)
+
+    def test_validate_gst_dataframe_collects_errors_without_crashing(self):
+        df = pd.DataFrame(
+            [
+                {
+                    "ref_no": "S001",
+                    "date": "2026-04-01",
+                    "voucher_type": "Sales",
+                    "party_ledger": "Apex Traders",
+                    "base_ledger": "Sales",
+                    "taxable_amount": "bad",
+                    "gst_type": "INTRA",
+                    "gst_rate": 18,
+                    "narration": "Bad amount",
+                },
+                {
+                    "ref_no": "s001",
+                    "date": "2026-04-01",
+                    "voucher_type": "Sales",
+                    "party_ledger": "Apex Traders",
+                    "base_ledger": "Sales",
+                    "taxable_amount": 1000,
+                    "gst_type": "EXEMPT",
+                    "gst_rate": 18,
+                    "narration": "Duplicate ref + nonzero exempt",
+                },
+            ]
+        )
+        report = validate_gst_dataframe(df)
+        assert report.ok is False
+        assert len(report.invalid_rows) == 2
+        assert any("taxable_amount" in e for e in report.invalid_rows[0].errors)
+        assert any("Duplicate ref_no" in e for e in report.invalid_rows[1].errors)
+        assert any("gst_rate = 0" in e for e in report.invalid_rows[1].errors)
+
+    def test_check_gst_masters_flags_missing_and_near_duplicates(self):
+        invoices = [
+            _inv(party_ledger="apex  traders", base_ledger="Sales", gst_type="INTRA", gst_rate=Decimal("18")),
+            _inv(ref_no="S002", party_ledger="Local Clinic", base_ledger="Sales", gst_type="EXEMPT", gst_rate=Decimal("0")),
+        ]
+        existing = {"Apex Traders": "Sundry Debtors", "Sales": "Sales Accounts", "Output CGST": "Duties & Taxes"}
+        items = {i.ledger: i for i in check_gst_masters(invoices, existing)}
+
+        assert items["Sales"].status == "EXISTS"
+        assert items["Output CGST"].status == "EXISTS"
+        assert items["Output SGST"].status == "MISSING"
+        assert items["Local Clinic"].status == "MISSING"
+        assert items["apex  traders"].status == "NEAR_DUPLICATE"
+        assert items["apex  traders"].matched_existing == "Apex Traders"
+        # Exempt invoice must not demand Output IGST
+        assert "Output IGST" not in items
