@@ -19,6 +19,62 @@ from src.tally_client import TallyClient, TallyResponse, build_collection_tdl
 from src.validator import RowValidationResult
 
 
+COMMON_GROUP_ALIASES: dict[str, str] = {
+    "sundry creditor": "Sundry Creditors",
+    "creditor": "Sundry Creditors",
+    "creditors": "Sundry Creditors",
+    "sundry debtor": "Sundry Debtors",
+    "debtor": "Sundry Debtors",
+    "debtors": "Sundry Debtors",
+    "current liability": "Current Liabilities",
+    "current asset": "Current Assets",
+    "loan liability": "Loans (Liability)",
+    "loan liabilities": "Loans (Liability)",
+    "loans liability": "Loans (Liability)",
+    "current capital": "Capital Account",
+    "capital": "Capital Account",
+    "indirect expense": "Indirect Expenses",
+    "direct expense": "Direct Expenses",
+    "indirect income": "Indirect Incomes",
+    "direct income": "Direct Incomes",
+    "bank account": "Bank Accounts",
+    "cash in hand": "Cash-in-Hand",
+    "fixed asset": "Fixed Assets",
+    "salary payable": "Current Liabilities",
+    "salaries payable": "Current Liabilities",
+    "duty and tax": "Duties & Taxes",
+    "duties and taxes": "Duties & Taxes",
+}
+
+
+def resolve_group_name(raw_group: str, existing_groups: set[str] | None = None) -> tuple[str, bool]:
+    """Normalize common singular/typo group names to exact TallyPrime group names.
+
+    Returns `(resolved_name, was_changed)`. Never overrides a name that already
+    exists verbatim in `existing_groups` (e.g., a custom sub-group like 'Salary Payable').
+    """
+    cleaned = raw_group.strip()
+    if not cleaned:
+        return cleaned, False
+
+    if existing_groups:
+        if cleaned in existing_groups:
+            return cleaned, False
+        # Exact case-insensitive match against company's actual groups
+        ci_map = {g.casefold(): g for g in existing_groups}
+        if cleaned.casefold() in ci_map:
+            canonical = ci_map[cleaned.casefold()]
+            return canonical, canonical != cleaned
+
+    norm = re.sub(r"\s+", " ", cleaned.casefold())
+    if norm in COMMON_GROUP_ALIASES:
+        target = COMMON_GROUP_ALIASES[norm]
+        if existing_groups is None or target in existing_groups:
+            return target, target != cleaned
+
+    return cleaned, False
+
+
 def _normalize_name(name: str) -> str:
     """Normalize a master name for near-duplicate detection."""
     collapsed = re.sub(r"\s+", " ", name.strip()).casefold()

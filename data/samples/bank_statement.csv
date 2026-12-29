@@ -1,0 +1,7 @@
+Date,Narration,Chq./Ref.No.,Withdrawal Amt.,Deposit Amt.,Closing Balance
+2026-04-01,NEFT-Office Rent April 2026,UTR20260401001,15000.00,,85000.00
+2026-04-01,Electricity bill payment March,UTR20260401002,3200.00,,81800.00
+2026-04-02,ATM withdrawal cash,ATM00042,5000.00,,76800.00
+2026-04-02,Bank charges monthly SMS fee,CHG001,150.00,,76650.00
+2026-04-02,Stationery purchase local store,POS9981,850.00,,75800.00
+2026-04-02,NEFT CR-Unknown Client Transfer,UTR20260402099,,25000.00,100800.00

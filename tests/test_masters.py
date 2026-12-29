@@ -9,6 +9,7 @@ from src.masters import (
     create_missing_ledgers,
     parse_groups_xml,
     parse_ledgers_xml,
+    resolve_group_name,
 )
 from src.tally_client import TallyResponse
 from src.validator import RowValidationResult
@@ -137,3 +138,18 @@ class TestMasterSyncPlan:
         client.create_ledger.assert_called_once_with("Electricity", "Indirect Expenses")
         assert len(results) == 1
         assert results[0][1].posted is True
+
+
+class TestResolveGroupName:
+    def test_normalizes_common_singular_and_typo_aliases(self):
+        groups = {"Sundry Creditors", "Sundry Debtors", "Current Liabilities", "Loans (Liability)", "Capital Account"}
+        assert resolve_group_name("Sundry Creditor", groups) == ("Sundry Creditors", True)
+        assert resolve_group_name("Sundry Debtor", groups) == ("Sundry Debtors", True)
+        assert resolve_group_name("Current Liability", groups) == ("Current Liabilities", True)
+        assert resolve_group_name("Loan Liability", groups) == ("Loans (Liability)", True)
+        assert resolve_group_name("Current Capital", groups) == ("Capital Account", True)
+        assert resolve_group_name("Salary Payable", groups) == ("Current Liabilities", True)
+
+    def test_preserves_custom_group_when_it_exists_in_tally(self):
+        groups = {"Current Liabilities", "Salary Payable"}
+        assert resolve_group_name("Salary Payable", groups) == ("Salary Payable", False)
