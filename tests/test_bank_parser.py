@@ -30,9 +30,10 @@ class TestBankStatementParser:
         mapped = map_bank_statement(df, mapping, bank_ledger="HDFC Bank", rules=rules)
         assert len(mapped) == 6
 
-        by_ref = {r["ref_no"]: r for _, r in mapped.iterrows()}
+        by_narration = {r["narration"]: r for _, r in mapped.iterrows()}
         # HIGH confidence withdrawal -> READY, included, Bank Cr
-        rent = by_ref["BNK-UTR20260401001"]
+        rent = by_narration["NEFT-Office Rent April 2026"]
+        assert rent["ref_no"].startswith("BNK-20260401-UTR20260401001-")
         assert rent["review_status"] == "READY"
         assert bool(rent["include"]) is True
         assert rent["debit_ledger"] == "Office Rent"
@@ -40,18 +41,21 @@ class TestBankStatementParser:
         assert rent["voucher_type"] == "Payment"
 
         # ATM withdrawal -> Contra
-        atm = by_ref["BNK-ATM00042"]
+        atm = by_narration["ATM withdrawal cash"]
+        assert atm["ref_no"].startswith("BNK-20260402-ATM00042-")
         assert atm["voucher_type"] == "Contra"
         assert atm["debit_ledger"] == "Cash"
         assert atm["credit_ledger"] == "HDFC Bank"
 
         # LOW confidence stationery -> NEEDS_REVIEW, unchecked
-        stat = by_ref["BNK-POS9981"]
+        stat = by_narration["Stationery purchase local store"]
+        assert stat["ref_no"].startswith("BNK-20260402-POS9981-")
         assert stat["review_status"] == "NEEDS_REVIEW"
         assert bool(stat["include"]) is False
 
         # Unmatched deposit -> NEEDS_REVIEW, default Receipt, Bank Dr
-        dep = by_ref["BNK-UTR20260402099"]
+        dep = by_narration["NEFT CR-Unknown Client Transfer"]
+        assert dep["ref_no"].startswith("BNK-20260402-UTR20260402099-")
         assert dep["direction"] == "DEPOSIT"
         assert dep["voucher_type"] == "Receipt"
         assert dep["debit_ledger"] == "HDFC Bank"
@@ -79,7 +83,7 @@ class TestBankStatementParser:
         mapped = map_bank_statement(df, mapping, bank_ledger="HDFC Bank", rules=rules)
 
         # User edits unknown deposit & opts to include it
-        mask = mapped["ref_no"] == "BNK-UTR20260402099"
+        mask = mapped["ref_no"].str.startswith("BNK-20260402-UTR20260402099-")
         mapped.loc[mask, "counterparty_ledger"] = "Apex Traders"
         mapped.loc[mask, "counterparty_group"] = "Sundry Debtors"
         mapped.loc[mask, "include"] = True
@@ -113,3 +117,71 @@ class TestBankStatementParser:
         mapped = map_bank_statement(promoted, mapping, bank_ledger="HDFC Bank", rules=rules)
         assert len(mapped) == 2
         assert list(mapped["amount"]) == [15000.0, 25000.0]
+
+    def test_duplicate_placeholder_ref_across_months_banks_direction_amount_stays_unique(self):
+        rules = load_rules_csv("data/rules/ledger_rules.csv")
+        df = pd.DataFrame(
+            [
+                {"Date": "2026-04-01", "Narration": "Office Rent", "Ref No": "000000000000", "Withdrawal": "15000", "Deposit": ""},
+                {"Date": "2026-05-01", "Narration": "Office Rent", "Ref No": "000000000000", "Withdrawal": "15000", "Deposit": ""},
+                {"Date": "2026-04-01", "Narration": "Office Rent", "Ref No": "000000000000", "Withdrawal": "16000", "Deposit": ""},
+                {"Date": "2026-04-01", "Narration": "Office Rent", "Ref No": "000000000000", "Withdrawal": "", "Deposit": "15000"},
+            ]
+        )
+        mapping = detect_bank_columns(list(df.columns))
+        hdfc_1 = map_bank_statement(df, mapping, bank_ledger="HDFC Bank", rules=rules)
+        hdfc_2 = map_bank_statement(df, mapping, bank_ledger="HDFC Bank", rules=rules)
+        icici = map_bank_statement(df.iloc[[0]], mapping, bank_ledger="ICICI Bank", rules=rules)
+
+        assert hdfc_1["ref_no"].nunique() == 4
+        assert list(hdfc_1["ref_no"]) == list(hdfc_2["ref_no"])
+        assert icici.iloc[0]["ref_no"] != hdfc_1.iloc[0]["ref_no"]
+
+    def test_unreadable_amount_is_flagged_as_error_instead_of_dropped(self):
+        rules = load_rules_csv("data/rules/ledger_rules.csv")
+        df = pd.DataFrame(
+            [
+                {"Date": "2026-04-01", "Narration": "Office Rent", "Withdrawal": "INR 1,200.00", "Deposit": ""},
+                {"Date": "2026-04-02", "Narration": "Opening balance", "Withdrawal": "-", "Deposit": ""},
+                {"Date": "2026-04-02", "Narration": "Electricity", "Withdrawal": "3,200.00", "Deposit": ""},
+            ]
+        )
+        mapping = detect_bank_columns(list(df.columns))
+        mapped = map_bank_statement(df, mapping, bank_ledger="HDFC Bank", rules=rules)
+
+        assert len(mapped) == 2
+        err_row = mapped[mapped["narration"] == "Office Rent"].iloc[0]
+        assert err_row["review_status"] == "ERROR"
+        assert bool(err_row["include"]) is False
+        assert "INR 1,200.00" in err_row["rule_source"]
+
+        ok_row = mapped[mapped["narration"] == "Electricity"].iloc[0]
+        assert ok_row["review_status"] == "READY"
+        assert ok_row["amount"] == 3200.0
+
+    def test_deposit_salary_reversal_does_not_match_payment_rule(self):
+        rules = load_rules_csv("data/rules/ledger_rules.csv")
+        df = pd.DataFrame(
+            [
+                {"Date": "2026-04-01", "Narration": "SALARY REVERSAL", "Withdrawal": "", "Deposit": "25000.00"},
+                {"Date": "2026-04-01", "Narration": "SALARY APRIL", "Withdrawal": "25000.00", "Deposit": ""},
+            ]
+        )
+        mapping = detect_bank_columns(list(df.columns))
+        mapped = map_bank_statement(df, mapping, bank_ledger="HDFC Bank", rules=rules)
+
+        rev = mapped[mapped["narration"] == "SALARY REVERSAL"].iloc[0]
+        assert rev["direction"] == "DEPOSIT"
+        assert rev["voucher_type"] == "Receipt"
+        assert rev["review_status"] == "NEEDS_REVIEW"
+        assert rev["confidence"] == "NONE"
+        assert rev["rule_source"] == "UNMATCHED"
+        assert rev["counterparty_ledger"] == ""
+        assert bool(rev["include"]) is False
+
+        sal = mapped[mapped["narration"] == "SALARY APRIL"].iloc[0]
+        assert sal["direction"] == "WITHDRAWAL"
+        assert sal["voucher_type"] == "Payment"
+        assert sal["review_status"] == "READY"
+        assert sal["debit_ledger"] == "Salaries & Wages"
+        assert sal["credit_ledger"] == "HDFC Bank"

@@ -152,21 +152,34 @@ def detect_bank_columns(columns: Iterable[str]) -> BankColumnMapping:
     )
 
 
-def _parse_money(value: object) -> float:
+def _parse_money_checked(value: object) -> tuple[float, str | None]:
+    """Parse a bank amount cell, returning `(amount, error_message)`.
+
+    Legitimately blank/dash/NIL cells return `(0.0, None)`. Unparseable non-blank
+    text (such as ``"INR 1,200.00"`` or ``"N/A"``) returns `(0.0, error)` so rows
+    are surfaced as errors instead of being silently dropped.
+    """
     if _is_blank(value):
-        return 0.0
-    text = str(value).strip().replace(",", "")
-    if not text or text in {"-", "--", "NIL", "nil"}:
-        return 0.0
+        return 0.0, None
+    raw = str(value).strip()
+    if not raw or raw in {"-", "--", "NIL", "nil"}:
+        return 0.0, None
+    text = raw.replace(",", "")
     # Strip trailing Cr/Dr markers if present
     text = re.sub(r"\s*(cr|dr)\.?$", "", text, flags=re.IGNORECASE).strip()
     try:
-        return round(abs(float(text)), 2)
+        return round(abs(float(text)), 2), None
     except ValueError:
-        return 0.0
+        return 0.0, f"Unreadable amount {raw!r}"
+
+
+def _parse_money(value: object) -> float:
+    amount, _ = _parse_money_checked(value)
+    return amount
 
 
 def _make_bank_ref(
+    bank_ledger: str,
     iso_date: str,
     direction: str,
     amount: float,
@@ -174,15 +187,21 @@ def _make_bank_ref(
     raw_ref: str,
     occurrence: int,
 ) -> str:
-    """Generate a deterministic, idempotent ref_no for a bank statement row."""
+    """Generate a deterministic, idempotent ref_no for a bank statement row.
+
+    Always incorporates bank, date, direction, and amount (plus reference number
+    or narration) so placeholder references like `000000000000` across different
+    months, banks, directions, or amounts never collide.
+    """
     cleaned_ref = re.sub(r"[^A-Za-z0-9_-]+", "", raw_ref.strip())
+    date_part = iso_date.replace("-", "")
+    identity = f"{bank_ledger.strip().casefold()}|{iso_date}|{direction}|{amount:.2f}"
     if cleaned_ref:
-        base = f"BNK-{cleaned_ref}"
+        digest = hashlib.sha1(f"{identity}|{cleaned_ref.casefold()}".encode("utf-8")).hexdigest()[:8].upper()
+        base = f"BNK-{date_part}-{cleaned_ref}-{digest}"
     else:
-        digest = hashlib.sha1(
-            f"{iso_date}|{direction}|{amount:.2f}|{narration.strip().casefold()}".encode("utf-8")
-        ).hexdigest()[:8].upper()
-        base = f"BNK-{iso_date.replace('-', '')}-{digest}"
+        digest = hashlib.sha1(f"{identity}|{narration.strip().casefold()}".encode("utf-8")).hexdigest()[:8].upper()
+        base = f"BNK-{date_part}-{digest}"
     return base if occurrence == 1 else f"{base}-{occurrence}"
 
 
@@ -214,10 +233,54 @@ def map_bank_statement(
 
         iso_date = parsed_date.isoformat()
         narration = "" if mapping.desc_col not in df.columns or _is_blank(row[mapping.desc_col]) else str(row[mapping.desc_col]).strip()
-        debit_amt = _parse_money(row[mapping.debit_col]) if mapping.debit_col and mapping.debit_col in df.columns else 0.0
-        credit_amt = _parse_money(row[mapping.credit_col]) if mapping.credit_col and mapping.credit_col in df.columns else 0.0
+        debit_amt, debit_err = (
+            _parse_money_checked(row[mapping.debit_col])
+            if mapping.debit_col and mapping.debit_col in df.columns
+            else (0.0, None)
+        )
+        credit_amt, credit_err = (
+            _parse_money_checked(row[mapping.credit_col])
+            if mapping.credit_col and mapping.credit_col in df.columns
+            else (0.0, None)
+        )
 
-        # Ignore zero-value or opening/closing balance lines
+        raw_ref = ""
+        if mapping.ref_col and mapping.ref_col in df.columns and not _is_blank(row[mapping.ref_col]):
+            raw_ref = str(row[mapping.ref_col]).strip()
+
+        # Surface rows with unreadable amounts as explicit ERROR rows instead of dropping them
+        amount_errors = [err for err in (debit_err, credit_err) if err]
+        if amount_errors:
+            err_msg = "; ".join(amount_errors)
+            is_withdrawal = debit_err is not None or debit_amt > 0
+            direction = "WITHDRAWAL" if is_withdrawal else "DEPOSIT"
+            base_ref = _make_bank_ref(bank_name, iso_date, direction, 0.0, f"{narration}|{err_msg}", raw_ref, 1)
+            count = seen_base_counts.get(base_ref, 0) + 1
+            seen_base_counts[base_ref] = count
+            ref_no = _make_bank_ref(bank_name, iso_date, direction, 0.0, f"{narration}|{err_msg}", raw_ref, count)
+            records.append(
+                {
+                    "include": False,
+                    "ref_no": ref_no,
+                    "date": iso_date,
+                    "direction": direction,
+                    "amount": 0.0,
+                    "voucher_type": "Payment" if is_withdrawal else "Receipt",
+                    "counterparty_ledger": "",
+                    "counterparty_group": "",
+                    "debit_ledger": "" if is_withdrawal else bank_name,
+                    "debit_group": "" if is_withdrawal else bank_group,
+                    "credit_ledger": bank_name if is_withdrawal else "",
+                    "credit_group": bank_group if is_withdrawal else "",
+                    "narration": narration,
+                    "confidence": "NONE",
+                    "review_status": "ERROR",
+                    "rule_source": f"ERROR: {err_msg}",
+                }
+            )
+            continue
+
+        # Ignore genuinely empty zero-value or opening/closing balance lines
         if debit_amt <= 0 and credit_amt <= 0:
             continue
 
@@ -225,16 +288,12 @@ def map_bank_statement(
         direction = "WITHDRAWAL" if is_withdrawal else "DEPOSIT"
         amount = debit_amt if is_withdrawal else credit_amt
 
-        raw_ref = ""
-        if mapping.ref_col and mapping.ref_col in df.columns and not _is_blank(row[mapping.ref_col]):
-            raw_ref = str(row[mapping.ref_col]).strip()
-
-        base_ref = _make_bank_ref(iso_date, direction, amount, narration, raw_ref, 1)
+        base_ref = _make_bank_ref(bank_name, iso_date, direction, amount, narration, raw_ref, 1)
         count = seen_base_counts.get(base_ref, 0) + 1
         seen_base_counts[base_ref] = count
-        ref_no = _make_bank_ref(iso_date, direction, amount, narration, raw_ref, count)
+        ref_no = _make_bank_ref(bank_name, iso_date, direction, amount, narration, raw_ref, count)
 
-        suggestion = suggest_ledger(narration, rule_list)
+        suggestion = suggest_ledger(narration, rule_list, direction=direction)
         if is_withdrawal:
             vtype = suggestion.voucher_type or "Payment"
             counterparty = suggestion.debit_ledger

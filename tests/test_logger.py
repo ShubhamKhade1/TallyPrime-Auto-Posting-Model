@@ -95,3 +95,45 @@ class TestCliPipeline:
         assert sum2.skipped == 1
         assert sum2.posted == 0
         assert mock_client.import_data.call_count == 1
+
+    def test_posted_log_is_scoped_by_company_plus_ref_no(self, tmp_path):
+        audit_dir = tmp_path / "audit"
+        logger = AuditLogger(audit_dir=audit_dir)
+        ok_resp = TallyResponse(raw_xml="<CREATED>1</CREATED>", created=1)
+
+        logger.record(
+            ref_no="T001",
+            voucher_type="Payment",
+            status="POSTED",
+            company="Test Company",
+            payload_xml="<VOUCHER/>",
+            response=ok_resp,
+        )
+
+        assert logger.is_posted("T001", company="Test Company") is True
+        assert logger.is_posted("T001", company="Live Company") is False
+
+        csv_file = tmp_path / "tx.csv"
+        csv_file.write_text(
+            "ref_no,date,voucher_type,debit_ledger,debit_group,credit_ledger,credit_group,amount,narration\n"
+            "T001,2026-04-01,Payment,Office Rent,Indirect Expenses,Cash,Cash-in-Hand,15000,Rent\n",
+            encoding="utf-8",
+        )
+        mock_client = MagicMock()
+        mock_client.check_connection.return_value = {"reachable": True, "status_code": 200, "message": "OK"}
+        mock_client.create_ledger.return_value = ok_resp
+        mock_client.import_data.return_value = ok_resp
+
+        with (
+            patch("src.cli.fetch_existing_ledgers", return_value={"Cash": "Cash-in-Hand", "Office Rent": "Indirect Expenses"}),
+            patch("src.cli.fetch_existing_groups", return_value={"Cash-in-Hand", "Indirect Expenses"}),
+        ):
+            code_live, sum_live = run_pipeline(
+                csv_file, company="Live Company", audit_dir=audit_dir, client=mock_client
+            )
+            code_test, sum_test = run_pipeline(
+                csv_file, company="Test Company", audit_dir=audit_dir, client=mock_client
+            )
+
+        assert code_live == 0 and sum_live.posted == 1 and sum_live.skipped == 0
+        assert code_test == 0 and sum_test.posted == 0 and sum_test.skipped == 1

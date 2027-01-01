@@ -52,9 +52,12 @@ def run_pipeline(
     audit_dir: str | Path = AUDIT_DIR,
     dry_run: bool = False,
     client: TallyClient | None = None,
+    actor: str = "",
 ) -> tuple[int, RunSummary]:
     """Execute: validate -> idempotency check -> master sync -> post -> log & archive."""
     summary = RunSummary()
+    actor_clean = str(actor or "").strip()
+    actor_role = "cli" if actor_clean else ""
     report = validate_file(input_file)
 
     if report.file_errors:
@@ -80,8 +83,8 @@ def run_pipeline(
 
     pending_rows = []
     for row in report.valid_rows:
-        if logger.is_posted(row.ref_no):
-            print(f"  [SKIP] {row.ref_no} already posted.")
+        if logger.is_posted(row.ref_no, company=company):
+            print(f"  [SKIP] {row.ref_no} already posted in '{company}'.")
             summary.skipped += 1
             if not dry_run:
                 logger.record(
@@ -90,6 +93,9 @@ def run_pipeline(
                     status="SKIPPED",
                     company=company,
                     note="Already present in posted.json",
+                    actor_username=actor_clean,
+                    actor_role=actor_role,
+                    amount=float(row.data["amount"]),
                 )
         else:
             pending_rows.append(row)
@@ -160,6 +166,9 @@ def run_pipeline(
                 status="FAILED",
                 company=company,
                 note=str(exc),
+                actor_username=actor_clean,
+                actor_role=actor_role,
+                amount=float(row.data["amount"]),
             )
             print(f"  [FAILED] {row.ref_no}: {exc}")
             continue
@@ -173,6 +182,9 @@ def run_pipeline(
                 company=company,
                 payload_xml=voucher_xml,
                 response=resp,
+                actor_username=actor_clean,
+                actor_role=actor_role,
+                amount=float(row.data["amount"]),
             )
             print(f"  [POSTED] {row.ref_no} ({vtype})")
         else:
@@ -184,6 +196,9 @@ def run_pipeline(
                 company=company,
                 payload_xml=voucher_xml,
                 response=resp,
+                actor_username=actor_clean,
+                actor_role=actor_role,
+                amount=float(row.data["amount"]),
             )
             print(f"  [FAILED] {row.ref_no}: {resp.summary()}")
 
@@ -198,6 +213,7 @@ def main() -> int:
     parser.add_argument("--company", default=TALLY_COMPANY, help=f"Tally company (default: {TALLY_COMPANY})")
     parser.add_argument("--audit-dir", default=str(AUDIT_DIR), help=f"Audit directory (default: {AUDIT_DIR})")
     parser.add_argument("--dry-run", action="store_true", help="Validate and preview XML without posting")
+    parser.add_argument("--actor", default="", help="Optional actor username for audit attribution")
     args = parser.parse_args()
 
     code, _ = run_pipeline(
@@ -206,6 +222,7 @@ def main() -> int:
         url=args.url,
         audit_dir=args.audit_dir,
         dry_run=args.dry_run,
+        actor=args.actor,
     )
     return code
 

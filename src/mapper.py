@@ -40,6 +40,7 @@ class LedgerRule:
     credit_group: str
     confidence: str = "HIGH"  # "HIGH" | "LOW"
     priority: int = 100
+    direction: str = ""  # "" / "ANY" | "WITHDRAWAL" | "DEPOSIT"
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,13 @@ def load_rules_csv(file_path: str | Path) -> list[LedgerRule]:
             if "priority" in df.columns and pd.notna(row["priority"])
             else 100
         )
+        direction = (
+            str(row["direction"]).strip().upper()
+            if "direction" in df.columns and pd.notna(row["direction"])
+            else ""
+        )
+        if direction not in {"WITHDRAWAL", "DEPOSIT"}:
+            direction = ""
         rules.append(
             LedgerRule(
                 keyword=keyword,
@@ -99,10 +107,29 @@ def load_rules_csv(file_path: str | Path) -> list[LedgerRule]:
                 credit_group=str(row["credit_group"]).strip(),
                 confidence=conf,
                 priority=prio,
+                direction=direction,
             )
         )
     rules.sort(key=lambda r: (r.priority, -len(r.keyword)))
     return rules
+
+
+def _rule_matches_direction(rule: LedgerRule, direction: str | None) -> bool:
+    """Return True if `rule` is allowed for the transaction's money `direction`."""
+    if not direction:
+        return True
+    dir_norm = direction.strip().upper()
+    if dir_norm not in {"WITHDRAWAL", "DEPOSIT"}:
+        return True
+    if rule.direction and rule.direction.strip().upper() != dir_norm:
+        return False
+    # Implicit safety: Payment rules only apply to withdrawals; Receipt rules only to deposits.
+    vtype = rule.voucher_type.strip().casefold()
+    if dir_norm == "DEPOSIT" and vtype == "payment":
+        return False
+    if dir_norm == "WITHDRAWAL" and vtype == "receipt":
+        return False
+    return True
 
 
 def suggest_ledger(
@@ -110,12 +137,15 @@ def suggest_ledger(
     rules: Iterable[LedgerRule],
     *,
     party: str = "",
+    direction: str | None = None,
     fallback_suggester: FallbackSuggester | None = None,
 ) -> LedgerSuggestion:
     """Suggest voucher type and debit/credit ledgers for a transaction description."""
     haystack = f"{narration} {party}".strip().casefold()
 
     for rule in rules:
+        if not _rule_matches_direction(rule, direction):
+            continue
         if rule.keyword.strip().casefold() in haystack:
             return LedgerSuggestion(
                 narration=narration,

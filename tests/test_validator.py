@@ -115,3 +115,15 @@ class TestValidator:
         report = validate_file(tmp_path / "does_not_exist.xlsx")
         assert report.ok is False
         assert len(report.file_errors) == 1
+
+    def test_two_digit_year_dates_parsed_day_first(self):
+        df = pd.DataFrame(
+            [
+                _valid_row(ref_no="T001", date="05/04/26"),
+                _valid_row(ref_no="T002", date="05-04-26"),
+            ]
+        )
+        report = validate_dataframe(df)
+        assert report.ok is True
+        assert report.valid_rows[0].data["date"] == "2026-04-05"
+        assert report.valid_rows[1].data["date"] == "2026-04-05"

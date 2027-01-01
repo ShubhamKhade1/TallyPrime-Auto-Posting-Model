@@ -28,7 +28,16 @@ REQUIRED_COLUMNS: tuple[str, ...] = (
 )
 
 SUPPORTED_VOUCHER_TYPES: frozenset[str] = frozenset(
-    {"Payment", "Receipt", "Journal", "Contra", "Sales", "Purchase"}
+    {
+        "Payment",
+        "Receipt",
+        "Journal",
+        "Contra",
+        "Sales",
+        "Purchase",
+        "Credit Note",
+        "Debit Note",
+    }
 )
 
 EDUCATIONAL_ALLOWED_DAYS: frozenset[int] = frozenset({1, 2, 31})
@@ -93,7 +102,7 @@ def _parse_date(value: object) -> date | None:
     if isinstance(value, date):
         return value
     text = str(value).strip()
-    for fmt in ("%Y-%m-%d", "%Y%m%d", "%d-%m-%Y", "%d/%m/%Y"):
+    for fmt in ("%Y-%m-%d", "%Y%m%d", "%d-%m-%Y", "%d/%m/%Y", "%d/%m/%y", "%d-%m-%y"):
         try:
             return datetime.strptime(text, fmt).date()
         except ValueError:

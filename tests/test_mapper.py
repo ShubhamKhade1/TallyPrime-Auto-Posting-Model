@@ -61,3 +61,19 @@ class TestLedgerMapper:
         results = suggest_batch(["Office rent April", "Warehouse rent"], rules)
         assert results[0].debit_ledger == "Office Rent"
         assert results[1].debit_ledger == "General Rent"
+
+    def test_direction_prevents_payment_rule_matching_deposit(self):
+        rules = load_rules_csv("data/rules/ledger_rules.csv")
+        dep = suggest_ledger("SALARY REVERSAL", rules, direction="DEPOSIT")
+        assert dep.needs_review is True
+        assert dep.source == "UNMATCHED"
+
+        wd = suggest_ledger("SALARY APRIL", rules, direction="WITHDRAWAL")
+        assert wd.needs_review is False
+        assert wd.debit_ledger == "Salaries & Wages"
+
+        explicit = [
+            LedgerRule("cash", "Contra", "Cash", "Cash-in-Hand", "HDFC Bank", "Bank Accounts", "HIGH", 10, direction="WITHDRAWAL"),
+        ]
+        assert suggest_ledger("cash deposit", explicit, direction="DEPOSIT").source == "UNMATCHED"
+        assert suggest_ledger("cash withdrawn", explicit, direction="WITHDRAWAL").source == "RULE:cash"

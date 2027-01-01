@@ -9,15 +9,200 @@ Phase 1 scope:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime
+import ipaddress
+import os
 import re
 from typing import Any
+from urllib.parse import urlsplit
 from xml.sax.saxutils import escape, unescape
 
 import requests
+from urllib3.util import parse_url
 
-from config import TALLY_COMPANY, TALLY_TIMEOUT, TALLY_URL
+from config import (
+    ALLOW_LAN_TALLY,
+    TALLY_COMPANY,
+    TALLY_TIMEOUT,
+    TALLY_TRUSTED_CIDRS,
+    TALLY_TRUSTED_HOSTS,
+    TALLY_URL,
+)
+
+_IPV4_LAN_NETWORKS: tuple[ipaddress.IPv4Network, ...] = (
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("169.254.0.0/16"),
+)
+_IPV6_ULA_NETWORK = ipaddress.IPv6Network("fc00::/7")
+_IPV6_LINK_LOCAL_NETWORK = ipaddress.IPv6Network("fe80::/10")
+
+
+def validate_tally_url(
+    url: str,
+    *,
+    allow_lan: bool | None = None,
+    trusted_hosts: Iterable[str] | None = None,
+    trusted_cidrs: Iterable[str] | None = None,
+) -> str:
+    """Validate that a TallyPrime gateway URL targets localhost or a trusted LAN host.
+
+    Reads ``ALLOW_LAN_TALLY``, ``TALLY_TRUSTED_HOSTS``, and ``TALLY_TRUSTED_CIDRS``
+    dynamically from environment variables when the corresponding optional arguments
+    are ``None``. Raises ``ValueError`` for public IPs, external domains, or invalid URLs.
+    """
+    raw_input = str(url or "")
+    raw = raw_input.strip()
+    if not raw:
+        raise ValueError(
+            "Untrusted TallyPrime URL '': URL must not be empty. "
+            "Port 9000 must only target localhost or a trusted LAN host."
+        )
+
+    if (
+        "\\" in raw_input
+        or any(ord(c) < 32 or ord(c) == 127 for c in raw_input)
+        or any(ord(c) <= 32 or ord(c) == 127 for c in raw)
+    ):
+        raise ValueError(
+            f"Untrusted TallyPrime URL {url!r}: URL must not contain backslashes, whitespace, or control characters. "
+            "Port 9000 must only target localhost or a trusted LAN host."
+        )
+
+    parsed = urlsplit(raw)
+    if parsed.scheme.casefold() not in {"http", "https"}:
+        raise ValueError(
+            f"Untrusted TallyPrime URL {url!r}: scheme must be http or https. "
+            "Port 9000 must only target localhost or a trusted LAN host."
+        )
+
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(
+            f"Untrusted TallyPrime URL {url!r}: URL userinfo is not allowed. "
+            "Port 9000 must only target localhost or a trusted LAN host."
+        )
+
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError(
+            f"Untrusted TallyPrime URL {url!r}: invalid port ({exc}). "
+            "Port 9000 must only target localhost or a trusted LAN host."
+        ) from exc
+
+    hostname = (parsed.hostname or "").strip().casefold()
+    if not hostname:
+        raise ValueError(
+            f"Untrusted TallyPrime URL {url!r}: missing host. "
+            "Port 9000 must only target localhost or a trusted LAN host."
+        )
+
+    try:
+        u3_parsed = parse_url(raw)
+    except Exception as exc:
+        raise ValueError(
+            f"Untrusted TallyPrime URL {url!r}: malformed URL ({exc}). "
+            "Port 9000 must only target localhost or a trusted LAN host."
+        ) from exc
+
+    if u3_parsed.auth is not None:
+        raise ValueError(
+            f"Untrusted TallyPrime URL {url!r}: URL userinfo is not allowed. "
+            "Port 9000 must only target localhost or a trusted LAN host."
+        )
+
+    u3_host = (u3_parsed.host or "").strip().casefold()
+    if u3_host.startswith("[") and u3_host.endswith("]"):
+        u3_host = u3_host[1:-1]
+    if not u3_host or u3_host != hostname:
+        raise ValueError(
+            f"Untrusted TallyPrime URL {url!r}: ambiguous host ({u3_host!r} vs {hostname!r}). "
+            "Port 9000 must only target localhost or a trusted LAN host."
+        )
+
+    if allow_lan is None:
+        env_lan = os.getenv("ALLOW_LAN_TALLY")
+        effective_allow_lan = (
+            env_lan.strip().casefold() in {"1", "true", "yes"}
+            if env_lan is not None
+            else ALLOW_LAN_TALLY
+        )
+    else:
+        effective_allow_lan = bool(allow_lan)
+
+    if trusted_hosts is None:
+        env_hosts = os.getenv("TALLY_TRUSTED_HOSTS")
+        host_source: Iterable[str] = (
+            (item.strip() for item in env_hosts.split(",") if item.strip())
+            if env_hosts is not None
+            else TALLY_TRUSTED_HOSTS
+        )
+    else:
+        host_source = trusted_hosts
+    effective_hosts = {str(h).strip().casefold() for h in host_source if str(h).strip()}
+
+    if trusted_cidrs is None:
+        env_cidrs = os.getenv("TALLY_TRUSTED_CIDRS")
+        cidr_source: Iterable[str] = (
+            (item.strip() for item in env_cidrs.split(",") if item.strip())
+            if env_cidrs is not None
+            else TALLY_TRUSTED_CIDRS
+        )
+    else:
+        cidr_source = trusted_cidrs
+    effective_cidrs = [str(c).strip() for c in cidr_source if str(c).strip()]
+
+    # 1. Always allow localhost / loopback
+    if hostname in {"localhost", "127.0.0.1", "::1"}:
+        return raw.rstrip("/")
+
+    try:
+        ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(hostname)
+    except ValueError:
+        ip = None
+
+    if ip is not None:
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+
+        if ip.is_loopback:
+            return raw.rstrip("/")
+
+        if effective_allow_lan and not ip.is_unspecified and not ip.is_multicast:
+            if isinstance(ip, ipaddress.IPv4Address):
+                if any(ip in net for net in _IPV4_LAN_NETWORKS):
+                    return raw.rstrip("/")
+            elif isinstance(ip, ipaddress.IPv6Address):
+                if (ip in _IPV6_ULA_NETWORK) or (ip in _IPV6_LINK_LOCAL_NETWORK):
+                    return raw.rstrip("/")
+
+            for cidr in effective_cidrs:
+                try:
+                    network = ipaddress.ip_network(cidr, strict=False)
+                except ValueError:
+                    continue
+                if ip.version == network.version and ip in network:
+                    return raw.rstrip("/")
+
+        raise ValueError(
+            f"Untrusted TallyPrime URL {url!r}: IP {hostname!r} is outside localhost/trusted LAN. "
+            "Port 9000 must only target localhost or a trusted LAN host."
+        )
+
+    # Hostname (non-IP)
+    if effective_allow_lan:
+        if (hostname.endswith(".local") and len(hostname) > len(".local")) or (
+            hostname in effective_hosts
+        ):
+            return raw.rstrip("/")
+
+    raise ValueError(
+        f"Untrusted TallyPrime URL {url!r}: host {hostname!r} is not localhost or an allowlisted LAN host. "
+        "Port 9000 must only target localhost or a trusted LAN host."
+    )
 
 
 class TallyConnectionError(RuntimeError):
@@ -242,14 +427,18 @@ class TallyClient:
         company: str = TALLY_COMPANY,
         timeout: int = TALLY_TIMEOUT,
     ) -> None:
-        self.url = url.rstrip("/")
+        self.url = validate_tally_url(url)
         self.company = company
         self.timeout = timeout
 
     def check_connection(self) -> dict[str, Any]:
         """Verify whether TallyPrime's HTTP gateway responds on the configured URL."""
         try:
-            resp = requests.get(self.url, timeout=min(self.timeout, 5))
+            resp = requests.get(
+                self.url,
+                timeout=min(self.timeout, 5),
+                allow_redirects=False,
+            )
             return {
                 "reachable": resp.ok,
                 "status_code": resp.status_code,
@@ -270,6 +459,7 @@ class TallyClient:
                 data=xml_payload.encode("utf-8"),
                 headers={"Content-Type": "text/xml; charset=utf-8"},
                 timeout=self.timeout,
+                allow_redirects=False,
             )
             resp.raise_for_status()
             return resp.text

@@ -126,6 +126,11 @@ def parse_groups_xml(raw_xml: str) -> set[str]:
     return set(_extract_collection_names(raw_xml, "GROUP").keys())
 
 
+def parse_stock_items_xml(raw_xml: str) -> dict[str, str]:
+    """Return {stock_item_name: parent_group} parsed from a Tally StockItems export."""
+    return _extract_collection_names(raw_xml, "STOCKITEM")
+
+
 @dataclass
 class LedgerPlanItem:
     """Planned action for one required ledger referenced by input rows."""
@@ -300,6 +305,17 @@ def fetch_existing_groups(client: TallyClient) -> set[str]:
         tdl_xml=build_collection_tdl("AllGroups", "Group", ("NAME", "PARENT")),
     )
     return parse_groups_xml(raw_xml)
+
+
+def fetch_existing_stock_items(client: TallyClient) -> dict[str, str]:
+    """Query TallyPrime for all existing stock items and their parent groups using TDL."""
+    raw_xml = client.export_data(
+        export_id="AllStockItems",
+        export_type="Collection",
+        extra_vars={"SVEXPORTFORMAT": "$$SysName:XML"},
+        tdl_xml=build_collection_tdl("AllStockItems", "StockItem", ("NAME", "PARENT")),
+    )
+    return parse_stock_items_xml(raw_xml)
 
 
 def create_missing_ledgers(

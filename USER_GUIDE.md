@@ -1,111 +1,81 @@
-# TallyPrime Auto-Posting Model — User Guide
+# TallyPrime Auto-Poster — User Guide
 
-This tool reads transaction spreadsheets (Excel/CSV), validates rows, checks existing TallyPrime masters to prevent duplicates, posts balanced vouchers via TallyPrime's HTTP XML gateway (port `9000`), and records an idempotent audit trail.
+This guide explains how accounting teams use **TallyPrime Auto-Poster** to stage, review, approve, post, and reconcile vouchers safely.
 
 ---
 
-## 1. One-Time Setup
+## 1. Initial Setup
 
 ### A. Install Python Dependencies
 ```powershell
 cd "C:\Users\Shubham Khade\.gemini\antigravity\scratch\tally-auto-poster"
 pip install -r requirements.txt
 ```
+Copy `.env.example` to `.env` if you want to customize `TALLY_URL`, `DATABASE_URL` (PostgreSQL), `TALLY_TRUSTED_HOSTS`, or `OCR_ENGINE`.
 
-### B. Create a Dummy Test Company in TallyPrime
-1. Open **TallyPrime** (Educational mode works for testing; voucher dates must be the **1st, 2nd, or 31st**).
-2. Press **`Alt + K`** → **Create** → create a separate test company (e.g. `Test Company`).
-3. *(Optional for GST)* Enable **Goods and Services Tax (GST)** in Company Features (`F11`).
-4. Press **`F1`** (Help) → **Settings** → **Connectivity** → **Client/Server configuration**.
-5. Set **TallyPrime acts as** to `Both` (or `Server`) on **Port `9000`**, then save.
-6. Verify `http://localhost:9000` shows Tally's running message in a browser.
-
-> **Never develop or test against live books.**
+### B. Configure TallyPrime (Test Company First)
+1. Open **TallyPrime** (Educational mode accepts voucher dates on the **1st, 2nd, or 31st**).
+2. Create a separate test company (`Alt + K` → **Create**, e.g. `Test Company`).
+3. Enable **GST** in `F11` when testing GST, item-level GST, or Credit/Debit Notes.
+4. Go to **`F1` (Help) → Settings → Connectivity → Client/Server configuration**, set **TallyPrime acts as** to `Both` (or `Server`) on **Port `9000`**.
+5. Keep port `9000` strictly on `localhost` or a trusted office LAN.
 
 ---
 
-## 2. Input File Formats
+## 2. First-Run Security Setup & Roles
 
-### A. Core Two-Line Vouchers (`Payment`, `Receipt`, `Journal`, `Contra`)
-Sample file: `data/samples/transactions.csv`
-
-Required columns:
-`ref_no`, `date`, `voucher_type`, `debit_ledger`, `debit_group`, `credit_ledger`, `credit_group`, `amount`, `narration`
-
-### B. GST Invoices (`Sales`, `Purchase`)
-Sample file: `data/samples/gst_invoices.csv`
-
-Required columns:
-`ref_no`, `date`, `voucher_type`, `party_ledger`, `base_ledger`, `taxable_amount`, `gst_type` (`INTRA` / `INTER` / `EXEMPT`), `gst_rate`, `narration`
-
-Optional columns:
-`bill_ref_type` (`New Ref` / `Agst Ref` / `Advance` / `On Account`), `bill_name`, `cgst_ledger`, `sgst_ledger`, `igst_ledger`
-
----
-
-## 3. Running the Tool
-
-### Smoke Test (Single Voucher)
-```powershell
-python smoke_test.py --check
-python smoke_test.py --dry-run
-python smoke_test.py --company "Test Company" --post --create-ledger
-```
-
-### CLI Batch Pipeline
-```powershell
-# Preview and validate without touching Tally
-python -m src.cli data/samples/transactions.csv --dry-run
-
-# Run against your open TEST company (safe to re-run; posted refs are skipped)
-python -m src.cli data/samples/transactions.csv --company "Test Company"
-```
-
-### Streamlit Web UI (Recommended for Operators)
+Start the web UI:
 ```powershell
 streamlit run app.py
 ```
-1. Confirm the green **Connected** banner and verify the target company name.
-2. Upload your `.xlsx` / `.xls` / `.csv` file.
-3. Inspect **Transactions Preview**, **Totals by Voucher Type**, and **Masters Preview**.
-4. Resolve any invalid rows or master conflicts (`NEAR_DUPLICATE`, `INVALID_GROUP`, `GROUP_CONFLICT`).
-5. Check the explicit approval box and click **Post Approved Vouchers**.
-6. Download `posting_results.csv` for your records.
+
+1. **Bootstrap Administrator:** On first launch (when no users exist), create the initial `admin` account via the setup form (or pre-configure `TALLY_ADMIN_USER` and `TALLY_ADMIN_PASSWORD` in `.env`).
+2. **Create Team Accounts (`admin`):** Sign in as `admin`, open **User Management**, and create separate accounts for:
+   - **`preparer`**: uploads files, extracts multi-PDF batches, reviews mappings, and stages vouchers. Cannot post directly to TallyPrime.
+   - **`approver`**: inspects staged vouchers and XML, approves or rejects with a note, and posts approved vouchers to TallyPrime.
+   - **`admin`**: manages users/roles and runs legacy JSON/JSONL database migration.
 
 ---
 
-## 4. Customizing Ledger Rules
-Edit `data/rules/ledger_rules.csv` to map recurring narration keywords to default voucher types and debit/credit ledgers.
-- `confidence=HIGH`: auto-suggested with `needs_review=False`.
-- `confidence=LOW` or unmatched (or AI fallback): always flagged `needs_review=True` for human approval.
+## 3. Input File Formats
+
+### A. Core Two-Line Vouchers (`Payment`, `Receipt`, `Journal`, `Contra`)
+Sample: `data/samples/transactions.csv`
+Columns: `ref_no`, `date`, `voucher_type`, `debit_ledger`, `debit_group`, `credit_ledger`, `credit_group`, `amount`, `narration`
+
+### B. Ledger-Only GST & Credit/Debit Notes (`Sales`, `Purchase`, `Credit Note`, `Debit Note`)
+Sample: `data/samples/gst_invoices.csv`
+Required columns: `ref_no`, `date`, `voucher_type`, `party_ledger`, `base_ledger`, `taxable_amount`, `gst_type` (`INTRA` / `INTER` / `EXEMPT`), `gst_rate`, `narration`
+Optional: `bill_ref_type`, `bill_name`, `cgst_ledger`, `sgst_ledger`, `igst_ledger`
+
+### C. Item-Level GST Invoices & Notes (`ALLINVENTORYENTRIES.LIST`)
+Sample: `data/samples/gst_item_invoices.csv`
+Required columns: `ref_no`, `date`, `voucher_type`, `party_ledger`, `base_ledger`, `gst_type`, `gst_rate`, `narration`, `item_name`, `hsn_sac`, `quantity`, `unit`, `rate`
+- Multiple rows sharing the same `ref_no` are grouped into one multi-item invoice (header fields must match across the group; `base_ledger` and `gst_rate` can vary per item).
+- GST, party, and base ledgers are **never auto-created**; ensure they exist in TallyPrime before posting.
+
+### D. Multi-PDF Batch Upload (Digital & Scanned Offline OCR)
+- Select **Multi-PDF Batch Upload** as a `preparer` and upload one or more `.pdf` files.
+- Digital PDFs extract directly; scanned/image PDFs use local offline OCR (`auto`, `builtin`, `rapidocr`, `tesseract`, or `easyocr`) without sending invoice data to external APIs.
+- Invalid PDFs report plain-language errors without aborting valid PDFs in the batch.
+- Edit extracted fields in the review table before staging.
 
 ---
 
-## 5. Reconciliation & Audit Trail
+## 4. Approval, Posting & Reconciliation
 
-Every live run writes to `data/audit/`:
-- `posted.json` — sorted list of posted `ref_no` values (prevents duplicate posting on re-runs).
-- `audit.jsonl` — append-only log with timestamp, SHA-256 payload hash, Tally counts, line errors, and raw XML responses.
-- `inputs/` — timestamped copies of processed input files.
-
-Reconcile totals after each run:
-1. Run `reconcile_file_with_audit(input_file, "data/audit")` in Python to verify every row is marked `POSTED` and totals match to the paisa.
-2. Compare **Day Book** and **Trial Balance** totals in TallyPrime against your Excel/CSV totals.
+1. **Preparer** clicks **Stage Vouchers for Approval** (input files are archived to `data/audit/inputs/`).
+2. **Approver** signs in, opens **Approval & Posting Queue**, reviews line totals and XML preview, clicks **Approve Selected** (or **Reject Selected** with a note), and then clicks **Post Selected to TallyPrime** or **Post All Approved Vouchers**.
+3. **Reconciliation Dashboard** (available to all signed-in roles) shows live database KPIs, status/voucher charts, posted totals, user-attributed audit logs (`actor_username`, `actor_role`), recorded errors with suggested fixes, and CSV downloads.
 
 ---
 
-## 6. Mandatory Controls Before Live Use
+## 5. CLI & Automated Tests
 
-- [ ] **Back up** the live TallyPrime company data before every batch run.
-- [ ] **Preview & approve** all transactions and new masters in Streamlit before posting.
-- [ ] **Human review for uncertainty**: never auto-post `LOW` confidence / AI-suggested ledgers.
-- [ ] **Retain audit trail**: keep archived inputs and `audit.jsonl`.
-- [ ] **Network security**: keep port `9000` strictly inside localhost / a trusted LAN; never expose it to the internet.
-- [ ] **Accountant sign-off**: have an accountant verify group mappings, voucher types, and GST treatment.
-
----
-
-## 7. Running Automated Tests
 ```powershell
+# CLI batch run with actor attribution
+python -m src.cli data/samples/transactions.csv --company "Test Company" --actor cli_operator --dry-run
+
+# Full automated test suite
 pytest -v
 ```

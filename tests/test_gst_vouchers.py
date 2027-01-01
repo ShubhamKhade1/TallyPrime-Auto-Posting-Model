@@ -201,7 +201,10 @@ class TestGSTValidationAndMasters:
         assert items["Sales"].status == "EXISTS"
         assert items["Output CGST"].status == "EXISTS"
         assert items["Output SGST"].status == "MISSING"
+        assert items["Output SGST"].suggested_group == "Duties & Taxes"
+        assert "Duties & Taxes" in items["Output SGST"].details
         assert items["Local Clinic"].status == "MISSING"
+        assert items["Local Clinic"].suggested_group == "Sundry Debtors"
         assert items["apex  traders"].status == "NEAR_DUPLICATE"
         assert items["apex  traders"].matched_existing == "Apex Traders"
         # Exempt invoice must not demand Output IGST

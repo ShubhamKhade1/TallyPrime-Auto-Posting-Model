@@ -1,0 +1,7 @@
+ref_no,date,voucher_type,party_ledger,base_ledger,gst_type,gst_rate,bill_ref_type,bill_name,narration,item_name,hsn_sac,quantity,unit,rate
+S-ITEM-001,2026-04-01,Sales,Apex Traders,Sales - Hardware,INTRA,18,New Ref,INV-ITEM-001,Hardware & software bundle,Business Laptop,84713010,2,Nos,45000
+S-ITEM-001,2026-04-01,Sales,Apex Traders,Sales - Software,INTRA,5,New Ref,INV-ITEM-001,Hardware & software bundle,User Manual & Guide,49011010,2,Nos,1000
+P-ITEM-001,2026-04-02,Purchase,Tech Distributors,Purchase - Hardware,INTER,18,New Ref,BILL-ITEM-001,Inter-state purchase of monitors,27-inch Monitor,85285200,5,Nos,12000
+CN-ITEM-001,2026-04-02,Credit Note,Apex Traders,Sales - Hardware,INTRA,18,Agst Ref,INV-ITEM-001,Return of 1 damaged laptop,Business Laptop,84713010,1,Nos,45000
+DN-ITEM-001,2026-04-02,Debit Note,Tech Distributors,Purchase - Hardware,INTER,18,Agst Ref,BILL-ITEM-001,Return of 1 defective monitor,27-inch Monitor,85285200,1,Nos,12000
+S-ITEM-002,2026-04-02,Sales,Local Clinic,Sales - Exempt,EXEMPT,0,New Ref,INV-ITEM-002,Exempt printed educational books,Medical Reference Book,49011010,10,Nos,500
