@@ -77,6 +77,13 @@ _ERROR_RULES: tuple[tuple[tuple[str, ...], str, str, str, str], ...] = (
         "Use the exact spelling already saved in TallyPrime.",
     ),
     (
+        ("no bank transaction rows could be parsed",),
+        "BANK_PDF_LAYOUT",
+        "Could not read transactions from this bank statement PDF",
+        "Text was found in the PDF, but its table layout did not match standard dated transaction rows.",
+        "Download the statement as CSV or Excel (.xlsx) from your bank portal for the most accurate import.",
+    ),
+    (
         ("no selectable text", "scanned", "image-only"),
         "SCANNED_PDF",
         "This PDF looks like a scanned image",

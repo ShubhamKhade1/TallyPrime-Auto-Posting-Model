@@ -1,6 +1,6 @@
 """Unit tests for digital PDF GST invoice text parser."""
 
-from src.pdf_extractor import parse_gst_invoice_text
+from src.pdf_extractor import parse_bank_statement_text, parse_gst_invoice_text
 
 
 class TestPDFInvoiceParser:
@@ -76,3 +76,117 @@ class TestPDFInvoiceParser:
         assert row["gst_rate"] == 0.0
         assert row["taxable_amount"] == 8000.0
         assert row["party_ledger"] == "Local Clinic"
+
+
+class TestPDFBankStatementParser:
+    def test_parses_bank_statement_lines_with_dd_mm_yy_and_dr_cr(self):
+        text = """
+        ICICI Bank Statement
+        01/04/26 NEFT-UTR20260401 Office Rent April  15,000.00 Dr  85,000.00 Cr
+        05/04/26 NEFT CR-Apex Traders Invoice 101   25,000.00 Cr  1,10,000.00 Cr
+        06-04-26 Electricity Bill March             3,200.00      1,06,800.00
+        """
+        rows = parse_bank_statement_text(text)
+        assert len(rows) == 3
+
+        assert rows[0]["date"] == "2026-04-01"
+        assert rows[0]["withdrawal"] == 15000.0
+        assert rows[0]["deposit"] == 0.0
+
+        assert rows[1]["date"] == "2026-04-05"
+        assert rows[1]["deposit"] == 25000.0
+        assert rows[1]["withdrawal"] == 0.0
+
+        assert rows[2]["date"] == "2026-04-06"
+        assert rows[2]["withdrawal"] == 3200.0
+
+    def test_parses_multiline_month_name_bank_statement(self):
+        text = """
+        01 Apr 2026
+        NEFT/UTR12345678/OFFICE RENT
+        15,000.00 Dr  85,000.00 Cr
+        02-Apr-26  UPI CR-APEX TRADERS
+        25,000.00 Cr  1,10,000.00 Cr
+        """
+        rows = parse_bank_statement_text(text)
+        assert len(rows) == 2
+        assert rows[0]["date"] == "2026-04-01"
+        assert rows[0]["withdrawal"] == 15000.0
+        assert rows[1]["date"] == "2026-04-02"
+        assert rows[1]["deposit"] == 25000.0
+
+    def test_parses_indian_bank_comma_delimited_pdf_text(self):
+        text = """
+        Indian Bank
+        Customer Name , TEST PVT.LTD
+        Account Number , Transaction Date , Credit Amount , Debit Amount , Closing Balance , Description
+        7352897258 ,21/04/2026 , 100000 , , 100000.51 , NO BOOK DEPOSIT TRANSFER NEFT/SRCB/SRCBN52026042136554403/DAKE
+        7352897258 ,21/04/2026 , , 65 , 99935.51 , MIN BAL SERV CHG
+        7352897258 ,07/07/2026 , , 855.5 , 10205.01 , WITHDRAWAL TRANSFER RAZORPAY
+        TOTAL RECORDS , 3
+        END OF STATEMENTS - Indian Bank
+        """
+        rows = parse_bank_statement_text(text)
+        assert len(rows) == 3
+
+        assert rows[0]["date"] == "2026-04-21"
+        assert rows[0]["deposit"] == 100000.0
+        assert rows[0]["withdrawal"] == 0.0
+
+        assert rows[1]["date"] == "2026-04-21"
+        assert rows[1]["withdrawal"] == 65.0
+        assert rows[1]["deposit"] == 0.0
+
+        assert rows[2]["date"] == "2026-07-07"
+        assert rows[2]["withdrawal"] == 855.5
+        assert rows[2]["deposit"] == 0.0
+
+    def test_parses_indian_bank_split_date_tabular_pdf_using_balance_math(self):
+        text = """
+        Closing Balance Description
+        03/04/
+        2026
+        03/04/
+        2026
+        931 5687.29 UPI CREDIT
+        UPI/602076839282/MAHARASHTRA
+        06/04/
+        2026
+        06/04/
+        2026
+        5776 11463.29 CASH DEPOSIT
+        Deposit by SELF
+        06/04/
+        2026
+        06/04/
+        2026
+        38556 10907.29 WITHDRAWAL TRANSFER
+        /IMPS/P2A/609613030663/
+        """
+        rows = parse_bank_statement_text(text)
+        assert len(rows) == 3
+        assert rows[0]["date"] == "2026-04-03" and rows[0]["deposit"] == 931.0
+        assert rows[1]["date"] == "2026-04-06" and rows[1]["deposit"] == 5776.0
+        assert rows[2]["date"] == "2026-04-06" and rows[2]["withdrawal"] == 38556.0
+
+    def test_parses_zoho_gst_einvoice_with_hash_no_and_cgst9(self):
+        text = """
+        Sub Total 2,95,950.00
+        CGST9 (9%) 26,635.50
+        SGST9 (9%) 26,635.50
+        Total ₹3,49,221.00
+        Eszmeletlen Holding Co.
+        GSTIN 27AAIFE0994M1ZW
+        TAX INVOICE
+        # : INV-20262743
+        Invoice Date : 30/11/2026
+        Bill To
+        NETWORK18 MEDIA & INVESTMENTS LTD.
+        """
+        row = parse_gst_invoice_text(text, company_name="Eszmeletlen Holding Co.")
+        assert row["bill_name"] == "INV-20262743"
+        assert row["date"] == "2026-11-30"
+        assert row["taxable_amount"] == 295950.0
+        assert row["gst_type"] == "INTRA"
+        assert row["gst_rate"] == 18.0
+        assert row["party_ledger"] == "NETWORK18 MEDIA & INVESTMENTS LTD."

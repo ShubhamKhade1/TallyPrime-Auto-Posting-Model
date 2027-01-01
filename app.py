@@ -58,7 +58,10 @@ from src.masters import (
     fetch_existing_ledgers,
     resolve_group_name,
 )
-from src.pdf_extractor import extract_gst_invoice_from_pdf
+from src.pdf_extractor import (
+    extract_bank_statement_from_pdf,
+    extract_gst_invoices_from_pdf,
+)
 from src.preferences import (
     BankProfile,
     UserPreferences,
@@ -665,8 +668,8 @@ def _render_gst_mode(
     if st.session_state.get("gst_df_sig") != file_sig:
         try:
             if uploaded.name.casefold().endswith(".pdf"):
-                row = extract_gst_invoice_from_pdf(uploaded.getvalue(), company_name=company_name)
-                st.session_state["gst_df"] = pd.DataFrame([row])
+                rows = extract_gst_invoices_from_pdf(uploaded.getvalue(), company_name=company_name)
+                st.session_state["gst_df"] = pd.DataFrame(rows)
             else:
                 st.session_state["gst_df"] = _load_uploaded_df(uploaded, dtype_cols={"ref_no": str, "bill_name": str})
             st.session_state["gst_df_sig"] = file_sig
@@ -865,8 +868,8 @@ def _render_bank_mode(
 
     uploaded = _render_upload_with_template(
         MODE_BANK,
-        uploader_label="Upload bank statement (.xlsx, .xls, or .csv)",
-        allowed_types=["xlsx", "xls", "csv"],
+        uploader_label="Upload bank statement (.xlsx, .xls, .csv, or .pdf)",
+        allowed_types=["xlsx", "xls", "csv", "pdf"],
         key="uploader_bank",
     )
     resumed_mode = bool(st.session_state.get("resumed_bank_draft")) and uploaded is None
@@ -879,7 +882,11 @@ def _render_bank_mode(
     else:
         source_filename = uploaded.name
         try:
-            df = auto_promote_bank_header(_load_uploaded_df(uploaded, dtype_cols={}))
+            if uploaded.name.casefold().endswith(".pdf"):
+                df = extract_bank_statement_from_pdf(uploaded.getvalue())
+                st.info(f"Extracted {len(df)} transaction row(s) from PDF `{uploaded.name}`. Please verify every row below before posting.")
+            else:
+                df = auto_promote_bank_header(_load_uploaded_df(uploaded, dtype_cols={}))
         except Exception as exc:
             _show_friendly_error(exc, error_logger, source="FILE_UPLOAD", company=company_name)
             return
@@ -1475,7 +1482,7 @@ def _render_guided_wizard(
 
     elif step == 2:
         chosen = st.session_state.get("wizard_mode", MODE_CORE)
-        allowed = ["xlsx", "xls", "csv", "pdf"] if chosen == MODE_GST else ["xlsx", "xls", "csv"]
+        allowed = ["xlsx", "xls", "csv", "pdf"] if chosen in {MODE_GST, MODE_BANK} else ["xlsx", "xls", "csv"]
         uploaded = _render_upload_with_template(
             chosen,
             uploader_label=f"Upload file for {chosen}",
@@ -1486,7 +1493,10 @@ def _render_guided_wizard(
         if uploaded is not None:
             try:
                 if uploaded.name.casefold().endswith(".pdf"):
-                    df = pd.DataFrame([extract_gst_invoice_from_pdf(uploaded.getvalue(), company_name=company_name)])
+                    if chosen == MODE_BANK:
+                        df = extract_bank_statement_from_pdf(uploaded.getvalue())
+                    else:
+                        df = pd.DataFrame(extract_gst_invoices_from_pdf(uploaded.getvalue(), company_name=company_name))
                 else:
                     dtype_cols = {"ref_no": str, "bill_name": str} if chosen == MODE_GST else ({"ref_no": str} if chosen == MODE_CORE else {})
                     df = _load_uploaded_df(uploaded, dtype_cols=dtype_cols)

@@ -1358,6 +1358,7 @@ def parse_gst_invoice_text(text: str, *, company_name: str = "") -> dict[str, ob
             r"Invoice\s*No\.?\s*[:#]?\s*([A-Za-z0-9/_-]+)",
             r"Bill\s*No\.?\s*[:#]?\s*([A-Za-z0-9/_-]+)",
             r"Bill\s*Name\s*[:#]?\s*([A-Za-z0-9/_-]+)",
+            r"(?:^|\n)\s*#\s*:\s*([A-Za-z0-9/_-]+)",
         ),
     )
     ref_no = _first_match(
@@ -1401,28 +1402,29 @@ def parse_gst_invoice_text(text: str, *, company_name: str = "") -> dict[str, ob
     )
     cgst_amt = _extract_amount(
         text,
-        (rf"CGST\s*(?:@\s*[0-9.]+%?)?\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*{_MONEY_RE}",),
+        (rf"CGST\d*\s*(?:@\s*[0-9.]+%?|\(\s*[0-9.]+%?\s*\))?\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*{_MONEY_RE}",),
     )
     sgst_amt = _extract_amount(
         text,
-        (rf"SGST\s*(?:@\s*[0-9.]+%?)?\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*{_MONEY_RE}",),
+        (rf"SGST\d*\s*(?:@\s*[0-9.]+%?|\(\s*[0-9.]+%?\s*\))?\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*{_MONEY_RE}",),
     )
     igst_amt = _extract_amount(
         text,
-        (rf"IGST\s*(?:@\s*[0-9.]+%?)?\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*{_MONEY_RE}",),
+        (rf"IGST\d*\s*(?:@\s*[0-9.]+%?|\(\s*[0-9.]+%?\s*\))?\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*{_MONEY_RE}",),
     )
     grand_total = _extract_amount(
         text,
         (
             rf"Grand\s*Total\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*{_MONEY_RE}",
             rf"Total\s*Amount\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*{_MONEY_RE}",
+            rf"(?:^|\n)\s*Total\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*{_MONEY_RE}",
         ),
     )
 
     # 6. GST type & rate
-    cgst_rate = _extract_amount(text, (r"CGST\s*@\s*([0-9.]+)\s*%",))
-    sgst_rate = _extract_amount(text, (r"SGST\s*@\s*([0-9.]+)\s*%",))
-    igst_rate = _extract_amount(text, (r"IGST\s*@\s*([0-9.]+)\s*%",))
+    cgst_rate = _extract_amount(text, (r"CGST\d*\s*(?:@|\()\s*([0-9.]+)\s*%",))
+    sgst_rate = _extract_amount(text, (r"SGST\d*\s*(?:@|\()\s*([0-9.]+)\s*%",))
+    igst_rate = _extract_amount(text, (r"IGST\d*\s*(?:@|\()\s*([0-9.]+)\s*%",))
 
     if igst_amt > 0 or igst_rate > 0:
         gst_type = "INTER"
@@ -1473,6 +1475,48 @@ def extract_gst_invoice_from_pdf(
         ocr_engine=ocr_engine,
     )
     return parse_gst_invoice_text(text, company_name=company_name)
+
+
+def extract_gst_invoices_from_pdf(
+    source: str | Path | bytes | bytearray | BinaryIO,
+    *,
+    company_name: str = "",
+    ocr_engine: str | Callable[[Image.Image], str] | None = None,
+    allow_ocr: bool = True,
+) -> list[dict[str, object]]:
+    """Extract one or multiple GST invoices from a digital PDF (supports 1-invoice-per-page packs)."""
+    pdf_bytes = _read_pdf_bytes(source)
+    page_texts: list[str] = []
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(BytesIO(pdf_bytes))
+        page_texts = [(p.extract_text() or "").strip() for p in reader.pages]
+    except Exception:
+        page_texts = []
+
+    non_empty = [t for t in page_texts if t]
+    if len(non_empty) > 1:
+        parsed_rows: list[dict[str, object]] = []
+        seen_keys: set[str] = set()
+        for page_text in non_empty:
+            row = parse_gst_invoice_text(page_text, company_name=company_name)
+            inv_key = str(row.get("bill_name") or row.get("ref_no") or "").strip()
+            taxable = float(row.get("taxable_amount") or 0.0)
+            if inv_key and taxable > 0 and inv_key not in seen_keys:
+                seen_keys.add(inv_key)
+                parsed_rows.append(row)
+        if parsed_rows:
+            return parsed_rows
+
+    return [
+        extract_gst_invoice_from_pdf(
+            pdf_bytes,
+            company_name=company_name,
+            ocr_engine=ocr_engine,
+            allow_ocr=allow_ocr,
+        )
+    ]
 
 
 def extract_gst_invoices_batch(
@@ -1534,3 +1578,306 @@ def extract_gst_invoices_batch(
             )
 
     return PDFBatchResult(results=batch_results)
+
+
+_BANK_DATE_PREFIX = (
+    r"(?:"
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    r"|[0-9]{2}[-/.][0-9]{2}[-/.][0-9]{4}"
+    r"|[0-9]{2}[-/.][0-9]{2}[-/.][0-9]{2}"
+    r"|[0-9]{1,2}[-\s]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[-\s]+[0-9]{2,4}"
+    r")"
+)
+_BANK_DATE_LINE_RE = re.compile(rf"^\s*({_BANK_DATE_PREFIX})(?:\s+(.*))?$", flags=re.IGNORECASE)
+_BANK_AMOUNT_TOKEN_RE = re.compile(
+    r"(?:INR|Rs\.?|₹)?\s*([0-9][0-9,]*\.[0-9]{2})\s*(Cr|Dr)?\.?",
+    flags=re.IGNORECASE,
+)
+
+
+def _parse_bank_pdf_date(raw_date: str):
+    """Parse numeric and month-name bank statement PDF dates."""
+    from datetime import datetime as _dt
+
+    cleaned = re.sub(r"\s+", " ", raw_date.strip()).replace(".", "/")
+    parsed = _parse_date(cleaned)
+    if parsed is not None:
+        return parsed
+    for fmt in ("%d %b %Y", "%d %b %y", "%d-%b-%Y", "%d-%b-%y", "%d %B %Y", "%d-%B-%Y"):
+        try:
+            return _dt.strptime(cleaned, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_delimited_bank_pdf(text: str) -> list[dict[str, object]]:
+    """Parse comma-separated bank statement PDFs (e.g. Indian Bank exports).
+
+    Detects header lines such as:
+        Account Number , Transaction Date , Credit Amount , Debit Amount , Closing Balance , Description
+    """
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    header_idx: int | None = None
+    col_map: dict[str, int] = {}
+
+    for idx, line in enumerate(lines):
+        if line.count(",") < 3:
+            continue
+        parts = [re.sub(r"\s+", " ", p.strip().casefold()) for p in line.split(",")]
+        date_i = next((i for i, p in enumerate(parts) if "date" in p), None)
+        credit_i = next((i for i, p in enumerate(parts) if "credit" in p or "deposit" in p), None)
+        debit_i = next((i for i, p in enumerate(parts) if "debit" in p or "withdrawal" in p), None)
+        desc_i = next((i for i, p in enumerate(parts) if any(k in p for k in ("description", "narration", "particular", "remark"))), None)
+        if date_i is not None and (credit_i is not None or debit_i is not None) and desc_i is not None:
+            header_idx = idx
+            col_map = {
+                "date": date_i,
+                "credit": credit_i if credit_i is not None else -1,
+                "debit": debit_i if debit_i is not None else -1,
+                "desc": desc_i,
+            }
+            break
+
+    if header_idx is None:
+        return []
+
+    rows: list[dict[str, object]] = []
+    desc_idx = col_map["desc"]
+    max_needed = max(v for v in col_map.values() if v >= 0)
+
+    for line in lines[header_idx + 1 :]:
+        low = line.casefold()
+        if low.startswith(("total records", "end of statemen", "page ")):
+            continue
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) <= max_needed:
+            continue
+        parsed_date = _parse_bank_pdf_date(parts[col_map["date"]])
+        if parsed_date is None:
+            continue
+        credit_amt = _clean_money(parts[col_map["credit"]]) if col_map["credit"] >= 0 else 0.0
+        debit_amt = _clean_money(parts[col_map["debit"]]) if col_map["debit"] >= 0 else 0.0
+        if credit_amt <= 0 and debit_amt <= 0:
+            continue
+        # Join any extra comma fragments belonging to the trailing description column
+        desc = ",".join(parts[desc_idx:]).strip() if desc_idx >= max_needed else parts[desc_idx].strip()
+        ref_match = re.search(r"\b([A-Z]{2,5}[0-9]{6,}[A-Z0-9]*)\b", desc)
+        rows.append(
+            {
+                "date": parsed_date.isoformat(),
+                "narration": desc or "Bank transaction",
+                "ref_no": ref_match.group(1) if ref_match else "",
+                "withdrawal": debit_amt,
+                "deposit": credit_amt,
+            }
+        )
+    return rows
+
+
+def _normalize_split_pdf_dates(text: str) -> str:
+    """Rejoin dates that PDF tables wrap across two lines (e.g. '03/04/\\n2026' -> '03/04/2026')."""
+    return re.sub(
+        r"([0-9]{2}/[0-9]{2}/)\s*\n\s*([0-9]{4})",
+        r"\1\2",
+        text,
+    )
+
+
+def _parse_indian_bank_tabular_pdf(text: str) -> list[dict[str, object]]:
+    """Parse multi-page tabular bank PDFs where amounts appear as '<tx_amt> <balance> <desc>'.
+
+    Uses running Closing Balance arithmetic (prev_bal + tx_amt == cur_bal vs
+    prev_bal - tx_amt == cur_bal) to determine Credit vs Debit reliably, with
+    description keywords as fallback for the first row or gaps.
+    """
+    normalized = _normalize_split_pdf_dates(text)
+    lines = [ln.strip() for ln in normalized.splitlines() if ln.strip()]
+    date_only_re = re.compile(r"^([0-9]{2}/[0-9]{2}/[0-9]{4})$")
+    tx_line_re = re.compile(
+        r"^([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s+([0-9][0-9,]*\.[0-9]{2})\s+(.+)$"
+    )
+
+    entries: list[tuple[str, float, float, list[str]]] = []
+    i = 0
+    while i < len(lines):
+        m_date = date_only_re.match(lines[i])
+        if not m_date:
+            i += 1
+            continue
+        parsed_date = _parse_bank_pdf_date(m_date.group(1))
+        if parsed_date is None:
+            i += 1
+            continue
+        # Skip optional duplicate Value Date / Post Date immediately following
+        j = i + 1
+        while j < len(lines) and date_only_re.match(lines[j]):
+            j += 1
+        if j >= len(lines):
+            break
+        m_tx = tx_line_re.match(lines[j])
+        if not m_tx:
+            i = j
+            continue
+        tx_amt = _clean_money(m_tx.group(1))
+        cur_bal = _clean_money(m_tx.group(2))
+        desc_parts = [m_tx.group(3).strip()]
+        k = j + 1
+        while k < len(lines):
+            if date_only_re.match(lines[k]):
+                break
+            low = lines[k].casefold()
+            if low.startswith(("page ", "statement generated", "end of statement", "total records", "closing balance description")):
+                break
+            desc_parts.append(lines[k])
+            k += 1
+        entries.append((parsed_date.isoformat(), tx_amt, cur_bal, desc_parts))
+        i = k
+
+    if not entries:
+        return []
+
+    rows: list[dict[str, object]] = []
+    prev_bal: float | None = None
+    for iso_date, tx_amt, cur_bal, desc_parts in entries:
+        if tx_amt <= 0:
+            prev_bal = cur_bal
+            continue
+        desc = " ".join(desc_parts).strip()
+        upper_desc = desc.upper()
+
+        is_deposit: bool | None = None
+        if prev_bal is not None:
+            if abs((prev_bal + tx_amt) - cur_bal) <= 0.05:
+                is_deposit = True
+            elif abs((prev_bal - tx_amt) - cur_bal) <= 0.05:
+                is_deposit = False
+
+        if is_deposit is None:
+            if any(kw in upper_desc for kw in ("WITHDRAWAL", "DEBIT", "MIN BAL", "SERV CHG", "CHARGES")):
+                is_deposit = False
+            elif any(kw in upper_desc for kw in ("DEPOSIT", "CREDIT", "RECEIVED", "INTEREST", "REFUND", "NEFT CR", "IMPS CR", "UPI CR")):
+                is_deposit = True
+            else:
+                is_deposit = False
+
+        prev_bal = cur_bal
+        ref_match = re.search(r"\b([A-Z]{2,5}[0-9]{6,}[A-Z0-9]*)\b", desc)
+        rows.append(
+            {
+                "date": iso_date,
+                "narration": desc or "Bank transaction",
+                "ref_no": ref_match.group(1) if ref_match else "",
+                "withdrawal": 0.0 if is_deposit else tx_amt,
+                "deposit": tx_amt if is_deposit else 0.0,
+            }
+        )
+    return rows
+
+
+def parse_bank_statement_text(text: str) -> list[dict[str, object]]:
+    """Parse extracted bank statement PDF text into standardized transaction rows.
+
+    Handles comma-delimited PDF tables (e.g. Indian Bank), multi-page tabular PDFs
+    with split dates and running balance math, single-line rows, and multi-line
+    wrapped narration blocks with numeric or month-name dates.
+    Returns rows with keys: ``date``, ``narration``, ``ref_no``, ``withdrawal``, ``deposit``.
+    """
+    delimited = _parse_delimited_bank_pdf(text)
+    if delimited:
+        return delimited
+
+    tabular = _parse_indian_bank_tabular_pdf(text)
+    if tabular:
+        return tabular
+
+    blocks: list[tuple[str, str]] = []
+    cur_date: str | None = None
+    cur_parts: list[str] = []
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        match = _BANK_DATE_LINE_RE.match(line)
+        if match and _parse_bank_pdf_date(match.group(1)) is not None:
+            if cur_date is not None and cur_parts:
+                blocks.append((cur_date, " ".join(cur_parts)))
+            cur_date = match.group(1)
+            rest = (match.group(2) or "").strip()
+            cur_parts = [rest] if rest else []
+        elif cur_date is not None:
+            # Skip common page footer lines
+            low = line.casefold()
+            if low.startswith(("page ", "statement generated", "opening balance", "closing balance", "total ")):
+                continue
+            cur_parts.append(line)
+
+    if cur_date is not None and cur_parts:
+        blocks.append((cur_date, " ".join(cur_parts)))
+
+    rows: list[dict[str, object]] = []
+    for raw_date, rest in blocks:
+        parsed_date = _parse_bank_pdf_date(raw_date)
+        if parsed_date is None:
+            continue
+
+        amt_matches = list(_BANK_AMOUNT_TOKEN_RE.finditer(rest))
+        if not amt_matches:
+            continue
+
+        # Heuristic: when trailing closing balance is present (2+ amounts),
+        # the transaction amount is the second-to-last amount; otherwise the last.
+        tx_match = amt_matches[-2] if len(amt_matches) >= 2 else amt_matches[-1]
+        tx_amount = _clean_money(tx_match.group(1))
+        if tx_amount <= 0:
+            continue
+
+        marker = (tx_match.group(2) or "").strip().upper()
+        narration_part = rest[: amt_matches[0].start()].strip(" -|\t")
+        if not narration_part:
+            narration_part = rest[: tx_match.start()].strip(" -|\t")
+
+        upper_narr = narration_part.upper()
+        if marker == "CR":
+            is_deposit = True
+        elif marker == "DR":
+            is_deposit = False
+        else:
+            is_deposit = any(
+                kw in upper_narr
+                for kw in ("DEPOSIT", "NEFT CR", "IMPS CR", "UPI CR", "BY CLG", "CREDIT", "RECEIVED", "INTEREST")
+            )
+
+        ref_match = re.search(r"\b([A-Z]{2,5}[0-9]{6,}[A-Z0-9]*)\b", narration_part)
+        ref_no = ref_match.group(1) if ref_match else ""
+
+        rows.append(
+            {
+                "date": parsed_date.isoformat(),
+                "narration": narration_part or "Bank transaction",
+                "ref_no": ref_no,
+                "withdrawal": 0.0 if is_deposit else tx_amount,
+                "deposit": tx_amount if is_deposit else 0.0,
+            }
+        )
+    return rows
+
+
+def extract_bank_statement_from_pdf(
+    source: str | Path | bytes | bytearray | BinaryIO,
+    *,
+    allow_ocr: bool = True,
+    ocr_engine: str | Callable[[Image.Image], str] | None = None,
+) -> "pd.DataFrame":
+    """Extract bank statement transactions from a digital or scanned PDF into a DataFrame."""
+    import pandas as pd
+
+    text = extract_text_from_pdf(source, allow_ocr=allow_ocr, ocr_engine=ocr_engine)
+    rows = parse_bank_statement_text(text)
+    if not rows:
+        raise ValueError(
+            "No bank transaction rows could be parsed from this PDF. "
+            "Check that it contains dated lines with amounts, or upload the CSV/Excel statement."
+        )
+    return pd.DataFrame(rows)
